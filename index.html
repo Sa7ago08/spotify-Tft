@@ -14,11 +14,7 @@
 
 <style>
 
-* {
-
-  box-sizing: border-box;
-
-}
+* { box-sizing: border-box; }
 
 body {
 
@@ -180,11 +176,7 @@ button {
 
 }
 
-button:disabled {
-
-  opacity: .5;
-
-}
+button:disabled { opacity: .5; }
 
 .small {
 
@@ -218,11 +210,7 @@ button:disabled {
 
   >
 
-  <div id="song" class="song">
-
-    Ninguna canción
-
-  </div>
+  <div id="song" class="song">Ninguna canción</div>
 
   <div id="artist" class="artist">
 
@@ -244,11 +232,7 @@ button:disabled {
 
   </div>
 
-  <div id="status" class="status">
-
-    Desconectado
-
-  </div>
+  <div id="status" class="status">Desconectado</div>
 
   <button id="connect" onclick="connectSpotify()">
 
@@ -268,21 +252,33 @@ button:disabled {
 
 // =====================================
 
-// CONFIGURACIÓN
+// CONFIGURACIÓN SPOTIFY
 
 // =====================================
 
-const CLIENT_ID =
-
-"1cee7ad965714510b4052d96fa7ddbd2";
+const CLIENT_ID = "1cee7ad965714510b4052d96fa7ddbd2";
 
 const REDIRECT_URI =
 
-window.location.origin + window.location.pathname;
+  window.location.origin + window.location.pathname;
 
 const SCOPES =
 
-"user-read-currently-playing user-read-playback-state";
+  "user-read-currently-playing user-read-playback-state";
+
+// =====================================
+
+// CONFIGURACIÓN SUPABASE
+
+// =====================================
+
+const SUPABASE_URL =
+
+  "https://shqcqiqxdfaxuhgnnsig.supabase.co";
+
+const SUPABASE_KEY =
+
+  "sb_publishable_cO-j0OMyfy-TZVKioj-QuA_LqD497jw";
 
 // =====================================
 
@@ -303,6 +299,18 @@ let duration = 0;
 let isPlaying = false;
 
 let lastUpdate = 0;
+
+let currentTrack = {
+
+  id: null,
+
+  title: null,
+
+  artist: null,
+
+  image: null
+
+};
 
 let polling = false;
 
@@ -342,11 +350,13 @@ function randomString(length) {
 
   const chars =
 
-  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
-  const values =
+  const values = crypto.getRandomValues(
 
-  crypto.getRandomValues(new Uint8Array(length));
+    new Uint8Array(length)
+
+  );
 
   return Array.from(values)
 
@@ -372,11 +382,11 @@ function base64url(buffer) {
 
   )
 
-  .replace(/\+/g, "-")
+    .replace(/\+/g, "-")
 
-  .replace(/\//g, "_")
+    .replace(/\//g, "_")
 
-  .replace(/=/g, "");
+    .replace(/=/g, "");
 
 }
 
@@ -391,6 +401,98 @@ function formatTime(ms) {
   return minutes + ":" +
 
     String(remaining).padStart(2, "0");
+
+}
+
+function estimatedPosition() {
+
+  let position = currentProgress;
+
+  if (isPlaying) {
+
+    position += Date.now() - lastUpdate;
+
+  }
+
+  return Math.min(
+
+    Math.max(position, 0),
+
+    duration || position
+
+  );
+
+}
+
+// =====================================
+
+// ENVIAR INFORMACIÓN A SUPABASE
+
+// =====================================
+
+async function publishToSupabase() {
+
+  const payload = {
+
+    id: 1,
+
+    track_id: currentTrack.id,
+
+    title: currentTrack.title,
+
+    artist: currentTrack.artist,
+
+    album_image_url: currentTrack.image,
+
+    progress_ms: Math.floor(estimatedPosition()),
+
+    duration_ms: duration,
+
+    is_playing: isPlaying,
+
+    updated_at: new Date().toISOString()
+
+  };
+
+  const response = await fetch(
+
+    SUPABASE_URL +
+
+    "/rest/v1/spotify_state?on_conflict=id",
+
+    {
+
+      method: "POST",
+
+      headers: {
+
+        "apikey": SUPABASE_KEY,
+
+        "Content-Type": "application/json",
+
+        "Prefer": "resolution=merge-duplicates,return=minimal"
+
+      },
+
+      body: JSON.stringify(payload)
+
+    }
+
+  );
+
+  if (!response.ok) {
+
+    const errorText = await response.text();
+
+    throw new Error(
+
+      "Supabase " + response.status + ": " + errorText
+
+    );
+
+  }
+
+  console.log("Spotify TFT: datos enviados a Supabase");
 
 }
 
@@ -416,21 +518,9 @@ async function connectSpotify() {
 
     const state = randomString(32);
 
-    localStorage.setItem(
+    localStorage.setItem("spotify_verifier", verifier);
 
-      "spotify_verifier",
-
-      verifier
-
-    );
-
-    localStorage.setItem(
-
-      "spotify_state",
-
-      state
-
-    );
+    localStorage.setItem("spotify_state", state);
 
     const params = new URLSearchParams({
 
@@ -526,7 +616,7 @@ async function handleCallback() {
 
           "Content-Type":
 
-          "application/x-www-form-urlencoded"
+            "application/x-www-form-urlencoded"
 
         },
 
@@ -662,7 +752,7 @@ async function renewToken() {
 
         "Content-Type":
 
-        "application/x-www-form-urlencoded"
+          "application/x-www-form-urlencoded"
 
       },
 
@@ -748,9 +838,17 @@ async function getPlayback() {
 
   if (response.status === 204) {
 
+    currentProgress = estimatedPosition();
+
     isPlaying = false;
 
+    lastUpdate = Date.now();
+
     status.textContent = "No hay canción activa";
+
+    drawProgress();
+
+    await publishToSupabase();
 
     return;
 
@@ -782,11 +880,11 @@ async function getPlayback() {
 
 // =====================================
 
-// ACTUALIZAR DATOS
+// ACTUALIZAR DATOS Y ENVIAR A SUPABASE
 
 // =====================================
 
-function updateDisplay(data) {
+async function updateDisplay(data) {
 
   if (!data.item) return;
 
@@ -800,29 +898,31 @@ function updateDisplay(data) {
 
     [];
 
-  if (images.length > 0) {
+  currentTrack.id = item.id || null;
 
-    const imageURL = images[0].url;
+  currentTrack.title = item.name || "Sin título";
 
-    if (cover.src !== imageURL) {
+  currentTrack.artist = item.artists
 
-      cover.src = imageURL;
+    ? item.artists.map(a => a.name).join(", ")
 
-    }
+    : item.show?.name || "Desconocido";
+
+  currentTrack.image =
+
+    images.length > 0 ? images[0].url : null;
+
+  if (currentTrack.image &&
+
+      cover.src !== currentTrack.image) {
+
+    cover.src = currentTrack.image;
 
   }
 
-  song.textContent =
+  song.textContent = currentTrack.title;
 
-    item.name || "Sin título";
-
-  artist.textContent =
-
-    item.artists
-
-      ? item.artists.map(a => a.name).join(", ")
-
-      : item.show?.name || "Desconocido";
+  artist.textContent = currentTrack.artist;
 
   currentProgress = data.progress_ms || 0;
 
@@ -832,9 +932,7 @@ function updateDisplay(data) {
 
   lastUpdate = Date.now();
 
-  durationText.textContent =
-
-    formatTime(duration);
+  durationText.textContent = formatTime(duration);
 
   status.textContent = isPlaying
 
@@ -848,6 +946,18 @@ function updateDisplay(data) {
 
   drawProgress();
 
+  try {
+
+    await publishToSupabase();
+
+  } catch (error) {
+
+    console.error(error);
+
+    status.textContent = "Error enviando a Supabase";
+
+  }
+
 }
 
 // =====================================
@@ -858,17 +968,7 @@ function updateDisplay(data) {
 
 function drawProgress() {
 
-  let position = currentProgress;
-
-  if (isPlaying) {
-
-    const elapsedTime = Date.now() - lastUpdate;
-
-    position += elapsedTime;
-
-  }
-
-  position = Math.min(position, duration);
+  const position = estimatedPosition();
 
   const percentage = duration > 0
 
@@ -876,13 +976,9 @@ function drawProgress() {
 
     : 0;
 
-  progress.style.width =
+  progress.style.width = percentage + "%";
 
-    percentage + "%";
-
-  elapsed.textContent =
-
-    formatTime(position);
+  elapsed.textContent = formatTime(position);
 
 }
 
@@ -1018,9 +1114,7 @@ async function restoreSession() {
 
     console.error(error);
 
-    status.textContent =
-
-      "Vuelve a conectar Spotify";
+    status.textContent = "Vuelve a conectar Spotify";
 
     connectButton.disabled = false;
 
@@ -1036,9 +1130,7 @@ async function restoreSession() {
 
 async function init() {
 
-  const callbackHandled =
-
-    await handleCallback();
+  const callbackHandled = await handleCallback();
 
   if (callbackHandled) {
 
